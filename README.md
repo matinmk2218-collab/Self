@@ -1,58 +1,65 @@
-# Self — Telegram Userbot
+# سلف — یوزربات تلگرام
 
-A lightweight Telegram user-account automation bot built with Python + Telethon, designed to run as an always-on worker on Railway.
+یک ربات سبک برای خودکارسازی حساب کاربری تلگرام که با پایتون و کتابخانه Telethon ساخته شده و برای اجرا به‌صورت دائمی در قالب یک Worker روی Railway طراحی شده است.
 
-## Features
+## امکانات
 
-- Runs as your Telegram account (not a BotFather bot).
-- Handles commands sent by your own account only.
-- .help, .ping, .id, .me, and .echo <text>.
-- Uses Railway environment variables for credentials and session data.
-- No web server or public domain is required.
+- با حساب شخصی تلگرام شما کار می‌کند، نه با ربات ساخته‌شده از طریق BotFather.
+- فقط دستورهایی را پردازش می‌کند که از حساب خودتان ارسال شده باشند.
+- دستورهای `.help`، `.ping`، `.id`، `.me` و `.echo <text>` را پشتیبانی می‌کند.
+- اطلاعات ورود و نشست را از متغیرهای محیطی Railway دریافت می‌کند.
+- به وب‌سرور یا دامنه عمومی نیاز ندارد.
 
-## 1. Get Telegram API credentials
+## ۱. دریافت اطلاعات API تلگرام
 
-Create an application at https://my.telegram.org and copy its API_ID and API_HASH.
+به نشانی https://my.telegram.org بروید، یک برنامه ایجاد کنید و مقادیر `API_ID` و `API_HASH` را دریافت کنید.
 
-## 2. Generate your session string locally
+## ۲. ساخت رشته نشست (Session String) روی رایانه شخصی
 
-On your own computer, install Python 3.10+ and run:
+روی رایانه خود Python نسخه ۳.۱۰ یا جدیدتر را نصب کنید و در پوشه پروژه این دستورها را اجرا کنید:
 
-    pip install -r requirements.txt
-    python generate_session.py
+```bash
+pip install -r requirements.txt
+python generate_session.py
+```
 
-Sign in with your Telegram phone number and the login code (and 2-step verification password if enabled). Copy the resulting SESSION_STRING.
+با شماره تلفن تلگرام و کد ورود وارد شوید. اگر تأیید دومرحله‌ای فعال است، رمز آن را نیز وارد کنید. در پایان، مقدار تولیدشده `SESSION_STRING` را کپی کنید.
 
-**Security:** A session string grants access to your Telegram account. Never paste it into chat, commit it to GitHub, or share it. If exposed, terminate that session in Telegram Settings → Devices.
+**نکته امنیتی بسیار مهم:** رشته نشست امکان دسترسی به حساب تلگرام شما را فراهم می‌کند. آن را در چت ارسال نکنید، در GitHub قرار ندهید و با هیچ‌کس به اشتراک نگذارید. اگر این رشته افشا شد، از مسیر تنظیمات تلگرام ← دستگاه‌ها (Devices)، نشست مربوطه را خاتمه دهید.
 
-## 3. Deploy on Railway
+## ۳. استقرار روی Railway
 
-1. Open https://railway.com/ and create a new project.
-2. Choose **Deploy from GitHub repo** and select matinmk2218-collab/Self.
-3. Add these variables to the service: API_ID, API_HASH, SESSION_STRING, and optionally LOG_LEVEL=INFO.
-4. Set the service start command to `python main.py` (or use the included Procfile worker process).
-5. Deploy and check the deployment logs for: Userbot is ready.
+۱. وارد https://railway.com/ شوید و یک پروژه جدید بسازید.
+۲. گزینه **Deploy from GitHub repo** را انتخاب کنید و مخزن `matinmk2218-collab/Self` را به پروژه متصل کنید.
+۳. در بخش متغیرهای سرویس (Variables)، این متغیرها را اضافه کنید: `API_ID`، `API_HASH` و `SESSION_STRING`. متغیر `LOG_LEVEL=INFO` اختیاری است.
+۴. فرمان شروع سرویس را روی `python main.py` قرار دهید. همچنین می‌توانید از فرایند Worker تعریف‌شده در فایل `Procfile` استفاده کنید.
+۵. پروژه را Deploy کنید و در گزارش‌های اجرا (Logs) به دنبال پیام `Userbot is ready.` بگردید.
 
-This is a persistent worker; it does not need a public domain. Railway reads variables from the service's Variables tab and injects them at runtime.
+این برنامه یک Worker دائمی است و به دامنه عمومی نیاز ندارد. Railway مقادیر بخش Variables را هنگام اجرا به‌عنوان متغیرهای محیطی در اختیار برنامه قرار می‌دهد.
 
-## Commands
+## دستورها
 
-Send these messages from your own Telegram account:
+این پیام‌ها را از حساب شخصی خودتان در تلگرام ارسال کنید:
 
-| Command | Action |
+| دستور | عملکرد |
 |---|---|
-| .help | Show available commands |
-| .ping | Check that the userbot is online |
-| .id | Show current chat and your user ID |
-| .me | Show your account information |
-| .echo text | Repeat text in the current chat |
+| `.help` | نمایش فهرست دستورهای موجود |
+| `.ping` | بررسی آنلاین بودن یوزربات |
+| `.id` | نمایش شناسه گفت‌وگوی فعلی و شناسه کاربری شما |
+| `.me` | نمایش اطلاعات حساب شما |
+| `.echo text` | تکرار متن در گفت‌وگوی فعلی |
 
-## Local run
+## اجرای محلی
 
-Create a local .env file based on .env.example, fill in your credentials, then run pip install -r requirements.txt and python main.py.
+یک فایل محلی با نام `.env` بر اساس نمونه `.env.example` بسازید و اطلاعات API و نشست خود را در آن وارد کنید. سپس دستورهای زیر را اجرا کنید:
 
-## Safety notes
+```bash
+pip install -r requirements.txt
+python main.py
+```
 
-- The handler listens only to outgoing messages from the authenticated account.
-- Keep your session string private and rotate/revoke it immediately if it leaks.
-- Use this project for personal automation and follow Telegram's Terms of Service. Avoid spam, unsolicited bulk messaging, or actions that violate other users' privacy.
+## نکات امنیتی و استفاده مسئولانه
+
+- پردازشگر پیام فقط پیام‌های خروجیِ حساب احراز هویت‌شده را بررسی می‌کند.
+- رشته نشست را محرمانه نگه دارید و در صورت افشا، فوراً آن را باطل یا جایگزین کنید.
+- از این پروژه برای خودکارسازی شخصی استفاده کنید و شرایط استفاده تلگرام را رعایت کنید. از ارسال هرزنامه، پیام انبوه ناخواسته یا اقداماتی که حریم خصوصی دیگران را نقض می‌کنند، خودداری کنید.
