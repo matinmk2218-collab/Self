@@ -3,17 +3,23 @@ import logging
 import os
 import re
 import sys
+
+from dotenv import load_dotenv
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
+load_dotenv()
+
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(), format="%(asctime)s | %(levelname)s | %(name)s | %(message)s", stream=sys.stdout)
 log = logging.getLogger("self-userbot")
+
 
 def required_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
         raise RuntimeError(f"Missing required environment variable: {name}")
     return value
+
 
 async def main() -> None:
     api_id = int(required_env("API_ID"))
@@ -43,10 +49,11 @@ async def main() -> None:
             name = " ".join(x for x in [me.first_name, me.last_name] if x)
             await event.reply(f"**Name:** {name or 'ندارد'}\n**Username:** {username}\n**User ID:** {me.id}")
         elif command == "echo":
-            await event.reply(argument if argument else "استفاده: .echo متن موردنظر")
+            await event.reply(argument if argument else "استفاده: .echo متن موردنظر", parse_mode=None)
 
     log.info("Userbot is ready. Send .help from your Telegram account.")
     await client.run_until_disconnected()
+
 
 if __name__ == "__main__":
     try:
