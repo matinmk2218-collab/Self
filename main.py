@@ -61,7 +61,7 @@ def now():
 def is_admin(user_id):
     return user_id == ADMIN_ID
 
-def main_keyboard():
+def main_keyboard(user_id=None):
     rows = [
         [InlineKeyboardButton("🎮 بازی‌ها", callback_data="games"),
          InlineKeyboardButton("🆘 پشتیبانی", callback_data="support")],
@@ -71,7 +71,7 @@ def main_keyboard():
          InlineKeyboardButton("📦 ارسال فایل با لینک", callback_data="share")],
         [InlineKeyboardButton("ℹ️ راهنما", callback_data="help")]
     ]
-    if True:
+    if user_id == ADMIN_ID:
         rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
     return InlineKeyboardMarkup(rows)
 
@@ -84,7 +84,7 @@ async def show_home(update: Update, context: ContextTypes.DEFAULT_TYPE, edit=Fal
         "از دکمه‌های زیر استفاده کن. همه ابزارها در همین ربات در دسترسن."
     )
     if update.callback_query and edit:
-        await update.callback_query.edit_message_text(text, reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
+        await update.callback_query.edit_message_text(text, reply_markup=main_keyboard(update.effective_user.id), parse_mode=ParseMode.HTML)
     else:
         await update.effective_message.reply_text(text, reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
 
