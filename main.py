@@ -86,7 +86,7 @@ async def show_home(update: Update, context: ContextTypes.DEFAULT_TYPE, edit=Fal
     if update.callback_query and edit:
         await update.callback_query.edit_message_text(text, reply_markup=main_keyboard(update.effective_user.id), parse_mode=ParseMode.HTML)
     else:
-        await update.effective_message.reply_text(text, reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
+        await update.effective_message.reply_text(text, reply_markup=main_keyboard(update.effective_user.id), parse_mode=ParseMode.HTML)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
