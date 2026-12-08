@@ -198,7 +198,7 @@ async def new_members(u,c):
 async def group_filter(u,c):
     remember(u); msg=u.effective_message; ch=u.effective_chat; user=u.effective_user
     if not msg or not user or ch.type not in (ChatType.GROUP,ChatType.SUPERGROUP) or user.is_bot or user.id==ADMIN_ID: return
-    if setting(ch.id,"antilink") and msg.text and re.search(r"(https?://|www\\.|t\\.me/|telegram\\.me/)",msg.text,re.I):
+    if setting(ch.id,"antilink") and msg.text and re.search(r"(https?://|www\.|t\.me/|telegram\.me/)",msg.text,re.I):
         try: await msg.delete()
         except Exception as e: log.warning("anti-link delete: %s",e)
 
