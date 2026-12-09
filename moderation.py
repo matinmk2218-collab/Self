@@ -167,6 +167,7 @@ async def handle_callback(update, ctx):
         except Exception:
             pass
     elif parts[0] == "modhelp":
+        await q.answer()
         await q.message.reply_text(
             "دستورات مدیریت پیشرفته:\n"
             "• با ریپلای: اخطار / حذف اخطار / ویژه / حذف ویژه\n"
@@ -210,6 +211,8 @@ async def process_group_message(update, ctx):
         action, name = (low.split(" ", 1) if " " in low else ("",""))
         if action == "باز" and name.startswith("کردن "):
             name = name[5:]
+        if name.strip() == "گروه":
+            return False
         kind = LOCK_ALIASES.get(name.strip())
         if kind:
             enabled = 0 if action.startswith("باز") else 1
@@ -352,6 +355,43 @@ async def process_group_message(update, ctx):
                 except Exception:
                     pass
             await msg.reply_text(f"🧹 {deleted} پیام حذف شد (تا سقف پیام‌های ثبت‌شده اخیر).")
+        return True
+
+    if low in ("لیست ویژه", "کاربران ویژه"):
+        if admin:
+            with db() as con:
+                rows = con.execute("SELECT user_id FROM group_special WHERE chat_id=? ORDER BY user_id",(chat.id,)).fetchall()
+            await msg.reply_text("⭐ کاربران ویژه:\\n" + ("\\n".join(str(r["user_id"]) for r in rows) or "موردی ثبت نشده"))
+        return True
+
+    if low in ("لیست اخطارها", "اخطارها"):
+        if admin:
+            with db() as con:
+                rows = con.execute("SELECT user_id,count FROM group_warns WHERE chat_id=? AND count>0 ORDER BY count DESC LIMIT 50",(chat.id,)).fetchall()
+            await msg.reply_text("⚠️ اخطارهای کاربران:\\n" + ("\\n".join(f"{r['user_id']}: {r['count']}" for r in rows) or "موردی ثبت نشده"))
+        return True
+
+    if low == "پاکسازی اخطارها":
+        if admin:
+            with db() as con:
+                con.execute("DELETE FROM group_warns WHERE chat_id=?",(chat.id,))
+            await msg.reply_text("تمام اخطارهای این گروه پاک شد.")
+        return True
+
+    if low == "پاکسازی فیلترها":
+        if admin:
+            with db() as con:
+                con.execute("DELETE FROM group_filters WHERE chat_id=?",(chat.id,))
+            await msg.reply_text("فهرست کلمات فیلترشده پاک شد.")
+        return True
+
+    if low in ("ضدفلود خاموش", "ضد فلود خاموش", "anti flood off", "ضدفلود روشن", "ضد فلود روشن", "anti flood on"):
+        if admin:
+            enabled = 0 if ("خاموش" in low or low.endswith("off")) else 1
+            with db() as con:
+                con.execute("INSERT OR IGNORE INTO group_mod_settings(chat_id) VALUES(?)",(chat.id,))
+                con.execute("UPDATE group_mod_settings SET anti_flood=? WHERE chat_id=?",(enabled,chat.id))
+            await msg.reply_text("ضدفلود " + ("فعال شد." if enabled else "غیرفعال شد."))
         return True
 
     if low == "آمار گروه":
