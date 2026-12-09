@@ -245,11 +245,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data, uid = q.data, q.from_user.id
     if data.startswith(("modtoggle:","modhelp:")):
         await moderation.handle_callback(update,context); return
-    await q.answer()
     if data.startswith(("gxlock:","gxunlock:","gxstatus:","gxtoggle:")):
         await group_buttons(update,context); return
-    if data.startswith(("modtoggle:","modhelp:")):
-        await moderation.handle_callback(update,context); return
+    await q.answer()
 
     if data == "home":
         context.user_data.pop("mode", None)
