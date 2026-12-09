@@ -619,6 +619,7 @@ async def post_init(app: Application):
     me = await app.bot.get_me()
     BOT_USERNAME = me.username or ""
     log.info("Bot connected as @%s", BOT_USERNAME)
+    app.create_task(group_schedule_loop(app))
 
 
 def main():
@@ -637,7 +638,6 @@ def main():
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, on_message))
     log.info("Bot is running...")
-    app.create_task(group_schedule_loop(app))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
