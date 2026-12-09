@@ -106,6 +106,16 @@ async def show_home(update, context, edit=False):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        bot_member = await context.bot.get_chat_member(update.effective_chat.id, (await context.bot.get_me()).id)
+        if bot_member.status == "administrator":
+            with db() as con:
+                con.execute("INSERT OR REPLACE INTO groups(chat_id,title,added_at) VALUES(?,?,?)",
+                            (update.effective_chat.id, update.effective_chat.title or "Group", now()))
+            await update.effective_message.reply_text("✅ این گروه ثبت شد. ادمین‌ها می‌تونن از پنل خصوصی ربات پیام گروهی بفرستن.")
+        else:
+            await update.effective_message.reply_text("برای ثبت گروه، اول ربات رو ادمین کن و بعد /start رو بفرست.")
+        return
     with db() as con:
         con.execute("INSERT OR IGNORE INTO users(user_id, first_seen) VALUES(?,?)", (user.id, now()))
     if context.args and context.args[0].startswith("f_"):
@@ -331,9 +341,6 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
 
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        with db() as con:
-            con.execute("INSERT OR REPLACE INTO groups(chat_id,title,added_at) VALUES(?,?,?)",
-                        (chat.id, chat.title or "Group", now()))
         return
 
     mode = context.user_data.get("mode")
@@ -420,10 +427,10 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     status = member.new_chat_member.status
     with db() as con:
-        if status in ("member", "administrator"):
+        if status == "administrator":
             con.execute("INSERT OR REPLACE INTO groups(chat_id,title,added_at) VALUES(?,?,?)",
                         (chat.id, chat.title or "Group", now()))
-        elif status in ("left", "kicked"):
+        elif status in ("member", "restricted", "left", "kicked"):
             con.execute("DELETE FROM groups WHERE chat_id=?", (chat.id,))
 
 
