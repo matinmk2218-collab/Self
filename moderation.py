@@ -154,7 +154,7 @@ async def handle_callback(update, ctx):
         if kind not in LOCK_TYPES:
             await q.answer("گزینه نامعتبر است.", show_alert=True)
             return
-        from main import db
+        db = _main_api().db
         with db() as con:
             con.execute("INSERT OR IGNORE INTO group_locks(chat_id,kind,enabled) VALUES(?,?,0)",
                         (chat_id, kind))
@@ -187,7 +187,7 @@ async def process_group_message(update, ctx):
     admin = await is_admin(chat.id, user.id, ctx)
     special = await is_special(chat.id, user.id)
     privileged = admin or special
-    from main import db, now
+    db, now = _main_api().db, _main_api().now
 
     # Keep a bounded recent-message index for the safe, best-effort purge command.
     recent = ctx.application.bot_data.setdefault("moderation_recent", {})
