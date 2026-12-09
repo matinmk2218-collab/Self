@@ -18,6 +18,7 @@ from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler, MessageHandler,
     ChatMemberHandler, ContextTypes, filters
 )
+import moderation
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -67,6 +68,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS group_stats(chat_id INTEGER,user_id INTEGER,total INTEGER DEFAULT 0,today INTEGER DEFAULT 0,day TEXT,PRIMARY KEY(chat_id,user_id));
         CREATE TABLE IF NOT EXISTS group_settings(chat_id INTEGER PRIMARY KEY,anti_link INTEGER DEFAULT 0,anti_spam INTEGER DEFAULT 0,welcome INTEGER DEFAULT 1);
         """)
+        moderation.init_schema(con)
         con.execute("CREATE INDEX IF NOT EXISTS idx_bundle_items_token ON bundle_items(token)")
         try:
             con.execute("ALTER TABLE group_settings ADD COLUMN anti_spam INTEGER NOT NULL DEFAULT 0")
@@ -239,6 +241,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data, uid = q.data, q.from_user.id
     if data.startswith(("gxlock:","gxunlock:","gxstatus:","gxtoggle:")):
         await group_buttons(update,context); return
+    if data.startswith(("modtoggle:","modhelp:")):
+        await moderation.handle_callback(update,context); return
 
     if data == "home":
         context.user_data.pop("mode", None)
@@ -482,6 +486,8 @@ async def group_message(update,ctx):
         if s and s["day"]==day:con.execute("UPDATE group_stats SET total=total+1,today=today+1 WHERE chat_id=? AND user_id=?",(ch.id,u.id))
         elif s:con.execute("UPDATE group_stats SET total=total+1,today=1,day=? WHERE chat_id=? AND user_id=?",(day,ch.id,u.id))
         else:con.execute("INSERT INTO group_stats(chat_id,user_id,total,today,day) VALUES(?,?,1,1,?)",(ch.id,u.id,day))
+    if await moderation.process_group_message(update,ctx):
+        return
     import time
     recent=ctx.application.bot_data.setdefault("recent_group_msgs",{})
     key=(ch.id,u.id); now_ts=time.time()
@@ -595,8 +601,8 @@ async def group_join(update,ctx):
         with db() as con:con.execute("INSERT OR REPLACE INTO group_members VALUES(?,?,?)",(x.chat.id,x.new_chat_member.user.id,x.date.astimezone(TEHRAN).isoformat()))
         with db() as con:r=con.execute("SELECT welcome FROM group_settings WHERE chat_id=?",(x.chat.id,)).fetchone()
         if not r or r["welcome"]:
-            try:await ctx.bot.send_message(x.chat.id,"👋 خوش اومدی "+escape(x.new_chat_member.user.full_name))
-            except Exception:pass
+            try: await moderation.welcome_message(x.chat.id,x.new_chat_member.user,x.chat,ctx)
+            except Exception: log.exception("Welcome message failed")
 async def group_buttons(update,ctx):
     q=update.callback_query;p=q.data.split(":");cid=int(p[-1])
     if not await gadmin(cid,q.from_user.id,ctx):await q.answer("دسترسی ندارید",show_alert=True);return
@@ -644,6 +650,7 @@ async def post_init(app: Application):
     global BOT_USERNAME
     me = await app.bot.get_me()
     BOT_USERNAME = me.username or ""
+    app.bot_data["root_admin_ids"] = ADMIN_IDS
     log.info("Bot connected as @%s", BOT_USERNAME)
     app.create_task(group_schedule_loop(app))
 
