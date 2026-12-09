@@ -426,6 +426,10 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
             con.execute("DELETE FROM groups WHERE chat_id=?", (chat.id,))
 
 
+async def show_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text(f"🆔 شناسه عددی تلگرام شما: `{update.effective_user.id}`", parse_mode=ParseMode.MARKDOWN)
+
+
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
     await update.effective_message.reply_text("عملیات لغو شد.", reply_markup=home_keyboard(update.effective_user.id))
@@ -443,6 +447,7 @@ def main():
     app = Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", cancel))
+    app.add_handler(CommandHandler("id", show_id))
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, on_message))
