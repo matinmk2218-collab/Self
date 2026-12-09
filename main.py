@@ -439,6 +439,15 @@ async def glock(cid,ctx,locked):
     p=ChatPermissions(can_send_messages=not locked,can_send_audios=not locked,can_send_documents=not locked,can_send_photos=not locked,can_send_videos=not locked,can_send_video_notes=not locked,can_send_voice_notes=not locked,can_send_polls=not locked,can_send_other_messages=not locked,can_add_web_page_previews=not locked)
     await ctx.bot.set_chat_permissions(cid,p)
     await ctx.bot.send_message(cid,"🔒 گروه قفل شد." if locked else "🔓 گروه باز شد.")
+async def group_lock_cmd(update,ctx):
+    if await gadmin(update.effective_chat.id,update.effective_user.id,ctx):
+        try: await glock(update.effective_chat.id,ctx,True)
+        except Exception: await update.effective_message.reply_text("ربات دسترسی محدود کردن اعضا ندارد.")
+async def group_unlock_cmd(update,ctx):
+    if await gadmin(update.effective_chat.id,update.effective_user.id,ctx):
+        try: await glock(update.effective_chat.id,ctx,False)
+        except Exception: await update.effective_message.reply_text("باز کردن گروه ناموفق بود.")
+
 async def group_panel(update,ctx):
     ch=update.effective_chat
     if ch.type not in (ChatType.GROUP,ChatType.SUPERGROUP):return
@@ -473,6 +482,35 @@ async def group_message(update,ctx):
     if low in ("زمان","time","/time"):await group_time(update,ctx);return
     if low in ("نرخ ارز","نرخ","قیمت","/rates"):await show_rates(ch.id,ctx);return
     if low in ("پنل","panel","/panel"):await group_panel(update,ctx);return
+    if low in ("قفل گروه","lock"):
+        if await gadmin(ch.id,u.id,ctx):
+            try: await glock(ch.id,ctx,True)
+            except Exception: await m.reply_text("ربات دسترسی محدود کردن اعضا ندارد.")
+        return
+    if low in ("باز کردن گروه","unlock"):
+        if await gadmin(ch.id,u.id,ctx):
+            try: await glock(ch.id,ctx,False)
+            except Exception: await m.reply_text("باز کردن گروه ناموفق بود.")
+        return
+    if low.startswith("زمان‌بندی ") or low.startswith("زمانبندی "):
+        if not await gadmin(ch.id,u.id,ctx): await m.reply_text("فقط مدیران گروه."); return
+        parts=low.split()
+        if len(parts)!=3 or not all(re.fullmatch(r"([01]?[0-9]|2[0-3]):[0-5][0-9]",x) for x in parts[1:]):
+            await m.reply_text("فرمت: زمان‌بندی 22:00 08:00"); return
+        with db() as con:
+            con.execute("INSERT OR IGNORE INTO group_settings(chat_id) VALUES(?)",(ch.id,))
+            con.execute("UPDATE group_settings SET lock_at=?,unlock_at=?,schedule_enabled=1 WHERE chat_id=?",(parts[1],parts[2],ch.id))
+        await m.reply_text("✅ زمان‌بندی ذخیره شد؛ ساعت ایران. برای لغو: لغو زمان‌بندی")
+        return
+    if low=="لغو زمان‌بندی":
+        if not await gadmin(ch.id,u.id,ctx): return
+        with db() as con: con.execute("UPDATE group_settings SET schedule_enabled=0 WHERE chat_id=?",(ch.id,))
+        await m.reply_text("زمان‌بندی لغو شد."); return
+    with db() as con: setting=con.execute("SELECT anti_link FROM group_settings WHERE chat_id=?",(ch.id,)).fetchone()
+    if setting and setting["anti_link"] and re.search(r"(https?://|t\\.me/|www\\.)",t,re.I) and not await gadmin(ch.id,u.id,ctx):
+        try: await m.delete()
+        except Exception: pass
+        return
     if not m.reply_to_message or not m.reply_to_message.from_user:return
     target=m.reply_to_message.from_user
     if low in ("اطلاعات","info","مشخصات","تاریخ عضویت","join"):await group_info(m,target,ch.id);return
@@ -511,6 +549,20 @@ async def group_message(update,ctx):
         p=ChatPermissions(can_send_messages=True,can_send_audios=True,can_send_documents=True,can_send_photos=True,can_send_videos=True,can_send_video_notes=True,can_send_voice_notes=True,can_send_polls=True,can_send_other_messages=True,can_add_web_page_previews=True)
         try:await ctx.bot.restrict_chat_member(ch.id,target.id,p);await m.reply_text("🔊 سکوت برداشته شد.")
         except Exception:await m.reply_text("رفع سکوت انجام نشد.")
+async def group_schedule_loop(app):
+    import asyncio
+    while True:
+        try:
+            nowtime=datetime.now(TEHRAN).strftime("%H:%M")
+            with db() as con: rows=con.execute("SELECT chat_id,lock_at,unlock_at FROM group_settings WHERE schedule_enabled=1").fetchall()
+            for row in rows:
+                try:
+                    if row["lock_at"]==nowtime: await glock(row["chat_id"],app,True)
+                    if row["unlock_at"]==nowtime: await glock(row["chat_id"],app,False)
+                except Exception: log.exception("scheduled group lock failed")
+        except Exception: log.exception("schedule loop failed")
+        await asyncio.sleep(30)
+
 async def group_join(update,ctx):
     x=update.chat_member
     if x and x.new_chat_member.status in ("member","restricted","administrator") and x.old_chat_member.status in ("left","kicked"):
@@ -578,11 +630,14 @@ def main():
     app.add_handler(CommandHandler("panel", group_panel))
     app.add_handler(CommandHandler("time", group_time))
     app.add_handler(CommandHandler("rates", rates_command))
+    app.add_handler(CommandHandler("lock", group_lock_cmd))
+    app.add_handler(CommandHandler("unlock", group_unlock_cmd))
     app.add_handler(ChatMemberHandler(group_join, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, on_message))
     log.info("Bot is running...")
+    app.create_task(group_schedule_loop(app))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
