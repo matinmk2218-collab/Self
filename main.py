@@ -65,7 +65,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS group_managers(chat_id INTEGER,user_id INTEGER,added_by INTEGER,added_at TEXT,PRIMARY KEY(chat_id,user_id));
         CREATE TABLE IF NOT EXISTS group_members(chat_id INTEGER,user_id INTEGER,joined_at TEXT,PRIMARY KEY(chat_id,user_id));
         CREATE TABLE IF NOT EXISTS group_stats(chat_id INTEGER,user_id INTEGER,total INTEGER DEFAULT 0,today INTEGER DEFAULT 0,day TEXT,PRIMARY KEY(chat_id,user_id));
-        CREATE TABLE IF NOT EXISTS group_settings(chat_id INTEGER PRIMARY KEY,anti_link INTEGER DEFAULT 0,welcome INTEGER DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS group_settings(chat_id INTEGER PRIMARY KEY,anti_link INTEGER DEFAULT 0,anti_spam INTEGER DEFAULT 0,welcome INTEGER DEFAULT 1);
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_bundle_items_token ON bundle_items(token)")
 
@@ -424,7 +424,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 TEHRAN = ZoneInfo("Asia/Tehran")
 def group_kb(cid):
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🔒 قفل",callback_data=f"gxlock:{cid}"),InlineKeyboardButton("🔓 بازکردن",callback_data=f"gxunlock:{cid}")],[InlineKeyboardButton("🔗 ضد لینک",callback_data=f"gxtoggle:link:{cid}"),InlineKeyboardButton("👋 خوشامدگویی",callback_data=f"gxtoggle:welcome:{cid}")],[InlineKeyboardButton("📊 وضعیت",callback_data=f"gxstatus:{cid}")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🔒 قفل",callback_data=f"gxlock:{cid}"),InlineKeyboardButton("🔓 بازکردن",callback_data=f"gxunlock:{cid}")],[InlineKeyboardButton("🔗 ضد لینک",callback_data=f"gxtoggle:link:{cid}"),InlineKeyboardButton("🚫 ضد اسپم",callback_data=f"gxtoggle:spam:{cid}")],[InlineKeyboardButton("👋 خوشامدگویی",callback_data=f"gxtoggle:welcome:{cid}")],[InlineKeyboardButton("📊 وضعیت",callback_data=f"gxstatus:{cid}")]])
 async def gowner(cid,uid,ctx):
     try:return (await ctx.bot.get_chat_member(cid,uid)).status=="creator"
     except Exception:return False
@@ -478,6 +478,15 @@ async def group_message(update,ctx):
         if s and s["day"]==day:con.execute("UPDATE group_stats SET total=total+1,today=today+1 WHERE chat_id=? AND user_id=?",(ch.id,u.id))
         elif s:con.execute("UPDATE group_stats SET total=total+1,today=1,day=? WHERE chat_id=? AND user_id=?",(day,ch.id,u.id))
         else:con.execute("INSERT INTO group_stats(chat_id,user_id,total,today,day) VALUES(?,?,1,1,?)",(ch.id,u.id,day))
+    import time
+    recent=ctx.application.bot_data.setdefault("recent_group_msgs",{})
+    key=(ch.id,u.id); now_ts=time.time()
+    recent[key]=[x for x in recent.get(key,[]) if now_ts-x<8]+[now_ts]
+    with db() as con: flags=con.execute("SELECT anti_link,anti_spam FROM group_settings WHERE chat_id=?",(ch.id,)).fetchone()
+    if flags and flags["anti_spam"] and len(recent[key])>5 and not await gadmin(ch.id,u.id,ctx):
+        try: await m.delete()
+        except Exception: pass
+        return
     t=(m.text or m.caption or "").strip();low=t.lower()
     if low in ("زمان","time","/time"):await group_time(update,ctx);return
     if low in ("نرخ ارز","نرخ","قیمت","/rates"):await show_rates(ch.id,ctx);return
@@ -508,6 +517,10 @@ async def group_message(update,ctx):
         await m.reply_text("زمان‌بندی لغو شد."); return
     with db() as con: setting=con.execute("SELECT anti_link FROM group_settings WHERE chat_id=?",(ch.id,)).fetchone()
     if setting and setting["anti_link"] and re.search(r"(https?://|t\\.me/|www\\.)",t,re.I) and not await gadmin(ch.id,u.id,ctx):
+        try: await m.delete()
+        except Exception: pass
+        return
+    if flags and flags["anti_link"] and re.search(r"(https?://|t\\.me/|www\\.)",t,re.I) and not await gadmin(ch.id,u.id,ctx):
         try: await m.delete()
         except Exception: pass
         return
@@ -583,7 +596,7 @@ async def group_buttons(update,ctx):
             b=con.execute("SELECT COUNT(*) n FROM group_managers WHERE chat_id=?",(cid,)).fetchone()["n"]
         await q.message.reply_text(f"اعضای ثبت‌شده: {a}\nمدیران اختصاصی: {b}")
     elif p[0]=="gxtoggle":
-        col={"link":"anti_link","welcome":"welcome"}.get(p[1])
+        col={"link":"anti_link","spam":"anti_spam","welcome":"welcome"}.get(p[1])
         with db() as con:
             con.execute("INSERT OR IGNORE INTO group_settings(chat_id) VALUES(?)",(cid,))
             con.execute(f"UPDATE group_settings SET {col}=1-{col} WHERE chat_id=?",(cid,))
