@@ -74,6 +74,11 @@ def init_db():
             con.execute("ALTER TABLE group_settings ADD COLUMN anti_spam INTEGER NOT NULL DEFAULT 0")
         except sqlite3.OperationalError:
             pass
+        for column, definition in (("lock_at", "TEXT"), ("unlock_at", "TEXT"), ("schedule_enabled", "INTEGER NOT NULL DEFAULT 0")):
+            try:
+                con.execute(f"ALTER TABLE group_settings ADD COLUMN {column} {definition}")
+            except sqlite3.OperationalError:
+                pass
 
 
 def now():
@@ -237,8 +242,10 @@ async def read_encrypted_code(chat_id, code, context):
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
     data, uid = q.data, q.from_user.id
+    if data.startswith(("modtoggle:","modhelp:")):
+        await moderation.handle_callback(update,context); return
+    await q.answer()
     if data.startswith(("gxlock:","gxunlock:","gxstatus:","gxtoggle:")):
         await group_buttons(update,context); return
     if data.startswith(("modtoggle:","modhelp:")):
