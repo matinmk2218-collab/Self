@@ -137,7 +137,7 @@ async def deliver_bundle(chat_id, token, context):
                 "video_note": context.bot.send_video_note,
             }.get(typ)
             if sender:
-                kwargs = {"chat_id": chat_id, "video": fid} if typ == "video_note" else {"chat_id": chat_id, typ: fid}
+                kwargs = {"chat_id": chat_id, "video_note": fid} if typ == "video_note" else {"chat_id": chat_id, typ: fid}
                 if caption and typ != "video_note":
                     kwargs["caption"] = caption
                 await sender(**kwargs)
@@ -198,12 +198,13 @@ async def show_rates(chat_id, context):
             "منبع: <a href=\"https://www.tgju.org/\">شبکه اطلاع‌رسانی طلا و ارز (TGJU)</a>\n"
             "<i>قیمت‌ها مطابق واحد ریال درج‌شده در TGJU هستند و ممکن است تغییر کنند.</i>"
         )
-        await context.bot.send_message(chat_id, message, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        await context.bot.send_message(chat_id, message, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=back_keyboard())
     except Exception:
         log.exception("TGJU price fetch failed")
         await context.bot.send_message(
             chat_id,
             "⚠️ در حال حاضر دریافت قیمت از TGJU ممکن نیست. لطفاً کمی بعد دوباره امتحان کن.",
+            reply_markup=back_keyboard(),
         )
 
 
