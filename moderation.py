@@ -1,9 +1,14 @@
 import re
 import time
+import sys
 from datetime import datetime, timedelta, timezone
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ChatPermissions
 from telegram.constants import ChatType
+
+
+def _main_api():
+    return sys.modules.get("main") or sys.modules.get("__main__")
 
 
 LOCK_TYPES = {
@@ -51,8 +56,7 @@ def init_schema(con):
 
 async def is_admin(chat_id, user_id, ctx):
     try:
-        from main import gadmin
-        return await gadmin(chat_id, user_id, ctx)
+        return await _main_api().gadmin(chat_id, user_id, ctx)
     except Exception:
         try:
             member = await ctx.bot.get_chat_member(chat_id, user_id)
@@ -62,7 +66,7 @@ async def is_admin(chat_id, user_id, ctx):
 
 
 async def is_special(chat_id, user_id):
-    from main import db
+    db = _main_api().db
     with db() as con:
         return con.execute("SELECT 1 FROM group_special WHERE chat_id=? AND user_id=?",
                            (chat_id, user_id)).fetchone() is not None
@@ -105,7 +109,7 @@ async def _mute(ctx, chat_id, user_id, minutes=10):
 
 
 async def _warn(msg, ctx, chat_id, user_id, reason=""):
-    from main import db, now
+    db, now = _main_api().db, _main_api().now
     with db() as con:
         con.execute("INSERT OR IGNORE INTO group_mod_settings(chat_id) VALUES(?)", (chat_id,))
         con.execute("""INSERT INTO group_warns(chat_id,user_id,count,updated_at) VALUES(?,?,1,?)
