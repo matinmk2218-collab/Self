@@ -622,6 +622,10 @@ async def post_init(app: Application):
     app.create_task(group_schedule_loop(app))
 
 
+async def rates_command(update, context):
+    await show_rates(update.effective_chat.id, context)
+
+
 def main():
     init_db()
     app = Application.builder().token(TOKEN).post_init(post_init).build()
