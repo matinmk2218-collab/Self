@@ -162,6 +162,7 @@ async def handle_callback(update, ctx):
                         (chat_id, kind))
             enabled = con.execute("SELECT enabled FROM group_locks WHERE chat_id=? AND kind=?",
                                    (chat_id, kind)).fetchone()["enabled"]
+        await q.answer("قفل فعال شد." if enabled else "قفل غیرفعال شد.")
         try:
             await q.edit_message_reply_markup(reply_markup=panel_keyboard(chat_id))
         except Exception:
