@@ -50,13 +50,15 @@ def init_schema(con):
 
 
 async def is_admin(chat_id, user_id, ctx):
-    if user_id in ctx.application.bot_data.get("root_admin_ids", set()):
-        return True
     try:
-        member = await ctx.bot.get_chat_member(chat_id, user_id)
-        return member.status in ("creator", "administrator")
+        from main import gadmin
+        return await gadmin(chat_id, user_id, ctx)
     except Exception:
-        return False
+        try:
+            member = await ctx.bot.get_chat_member(chat_id, user_id)
+            return member.status in ("creator", "administrator") or user_id in ctx.application.bot_data.get("root_admin_ids", set())
+        except Exception:
+            return user_id in ctx.application.bot_data.get("root_admin_ids", set())
 
 
 async def is_special(chat_id, user_id):
@@ -156,13 +158,11 @@ async def handle_callback(update, ctx):
                         (chat_id, kind))
             enabled = con.execute("SELECT enabled FROM group_locks WHERE chat_id=? AND kind=?",
                                    (chat_id, kind)).fetchone()["enabled"]
-        await q.answer("قفل فعال شد." if enabled else "قفل غیرفعال شد.")
         try:
             await q.edit_message_reply_markup(reply_markup=panel_keyboard(chat_id))
         except Exception:
             pass
     elif parts[0] == "modhelp":
-        await q.answer()
         await q.message.reply_text(
             "دستورات مدیریت پیشرفته:\n"
             "• با ریپلای: اخطار / حذف اخطار / ویژه / حذف ویژه\n"
@@ -415,10 +415,10 @@ async def process_group_message(update, ctx):
 
         for row in filters_rows:
             if row["word"].casefold() in text.casefold():
-                await _delete(msg)
                 if row["action"] == "warn":
                     await _warn(msg,ctx,chat.id,user.id,"کلمه ممنوعه")
-                elif row["action"] == "mute":
+                await _delete(msg)
+                if row["action"] == "mute":
                     try: await _mute(ctx,chat.id,user.id,10)
                     except Exception: pass
                 elif row["action"] == "ban":
