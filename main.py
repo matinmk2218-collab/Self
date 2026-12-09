@@ -4,7 +4,8 @@ import sqlite3
 import secrets
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from html import escape
 
 import requests
@@ -61,6 +62,10 @@ def init_db():
         CREATE TABLE IF NOT EXISTS bundle_items(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL, file_type TEXT NOT NULL, file_id TEXT NOT NULL, caption TEXT);
         CREATE TABLE IF NOT EXISTS groups(chat_id INTEGER PRIMARY KEY, title TEXT, added_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS encrypted_messages(code TEXT PRIMARY KEY, encrypted_text TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS group_managers(chat_id INTEGER,user_id INTEGER,added_by INTEGER,added_at TEXT,PRIMARY KEY(chat_id,user_id));
+        CREATE TABLE IF NOT EXISTS group_members(chat_id INTEGER,user_id INTEGER,joined_at TEXT,PRIMARY KEY(chat_id,user_id));
+        CREATE TABLE IF NOT EXISTS group_stats(chat_id INTEGER,user_id INTEGER,total INTEGER DEFAULT 0,today INTEGER DEFAULT 0,day TEXT,PRIMARY KEY(chat_id,user_id));
+        CREATE TABLE IF NOT EXISTS group_settings(chat_id INTEGER PRIMARY KEY,anti_link INTEGER DEFAULT 0,welcome INTEGER DEFAULT 1);
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_bundle_items_token ON bundle_items(token)")
 
@@ -200,14 +205,7 @@ async def show_rates(chat_id, context):
             asyncio.to_thread(fetch_tgju_price, TGJU_DOLLAR_URL),
             asyncio.to_thread(fetch_tgju_price, TGJU_GOLD_URL),
         )
-        message = (
-            "💱 <b>نرخ لحظه‌ای بازار</b>\n\n"
-            f"🇺🇸 دلار آمریکا: <b>{dollar}</b> ریال\n"
-            f"🪙 طلای ۱۸ عیار: <b>{gold}</b> ریال\n\n"
-            f"🕒 زمان دریافت: {escape(now())}\n"
-            "منبع: <a href=\"https://www.tgju.org/\">شبکه اطلاع‌رسانی طلا و ارز (TGJU)</a>\n"
-            "<i>قیمت‌ها مطابق واحد ریال درج‌شده در TGJU هستند و ممکن است تغییر کنند.</i>"
-        )
+        message = f"🇺🇸 دلار آمریکا: {dollar} ریال\\n🪙 طلای ۱۸ عیار: {gold} ریال"
         await context.bot.send_message(chat_id, message, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=back_keyboard())
     except Exception:
         log.exception("TGJU price fetch failed")
@@ -235,6 +233,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     data, uid = q.data, q.from_user.id
+    if data.startswith(("gxlock:","gxunlock:","gxstatus:","gxtoggle:")):
+        await group_buttons(update,context); return
 
     if data == "home":
         context.user_data.pop("mode", None)
@@ -341,6 +341,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
 
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await group_message(update,context)
         return
 
     mode = context.user_data.get("mode")
@@ -420,6 +421,124 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await msg.reply_text("از دکمه‌های پنل زیر استفاده کن:", reply_markup=home_keyboard(uid))
 
 
+
+TEHRAN = ZoneInfo("Asia/Tehran")
+def group_kb(cid):
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🔒 قفل",callback_data=f"gxlock:{cid}"),InlineKeyboardButton("🔓 بازکردن",callback_data=f"gxunlock:{cid}")],[InlineKeyboardButton("🔗 ضد لینک",callback_data=f"gxtoggle:link:{cid}"),InlineKeyboardButton("👋 خوشامدگویی",callback_data=f"gxtoggle:welcome:{cid}")],[InlineKeyboardButton("📊 وضعیت",callback_data=f"gxstatus:{cid}")]])
+async def gowner(cid,uid,ctx):
+    try:return (await ctx.bot.get_chat_member(cid,uid)).status=="creator"
+    except Exception:return False
+async def gadmin(cid,uid,ctx):
+    if uid in ADMIN_IDS:return True
+    try:
+        if (await ctx.bot.get_chat_member(cid,uid)).status in ("creator","administrator"):return True
+    except Exception:pass
+    with db() as con:return con.execute("SELECT 1 FROM group_managers WHERE chat_id=? AND user_id=?",(cid,uid)).fetchone() is not None
+async def glock(cid,ctx,locked):
+    from telegram import ChatPermissions
+    p=ChatPermissions(can_send_messages=not locked,can_send_audios=not locked,can_send_documents=not locked,can_send_photos=not locked,can_send_videos=not locked,can_send_video_notes=not locked,can_send_voice_notes=not locked,can_send_polls=not locked,can_send_other_messages=not locked,can_add_web_page_previews=not locked)
+    await ctx.bot.set_chat_permissions(cid,p)
+    await ctx.bot.send_message(cid,"🔒 گروه قفل شد." if locked else "🔓 گروه باز شد.")
+async def group_panel(update,ctx):
+    ch=update.effective_chat
+    if ch.type not in (ChatType.GROUP,ChatType.SUPERGROUP):return
+    if not await gadmin(ch.id,update.effective_user.id,ctx):
+        await update.effective_message.reply_text("⛔ فقط مدیران گروه.");return
+    await update.effective_message.reply_text("⚙️ پنل مدیریت گروه",reply_markup=group_kb(ch.id))
+async def group_time(update,ctx):
+    from persiantools.jdatetime import JalaliDateTime
+    from hijri_converter import Gregorian
+    d=datetime.now(TEHRAN);h=Gregorian(d.year,d.month,d.day).to_hijri()
+    await update.effective_message.reply_text(f"🕒 {d:%H:%M:%S}\nشمسی: {JalaliDateTime(d).strftime('%Y/%m/%d')}\nقمری: {h}\nمیلادی: {d:%Y/%m/%d}")
+async def group_info(msg,target,cid):
+    from persiantools.jdatetime import JalaliDateTime
+    from hijri_converter import Gregorian
+    with db() as con:
+        s=con.execute("SELECT total,today,day FROM group_stats WHERE chat_id=? AND user_id=?",(cid,target.id)).fetchone()
+        j=con.execute("SELECT joined_at FROM group_members WHERE chat_id=? AND user_id=?",(cid,target.id)).fetchone()
+    joined="نامشخص؛ تاریخ عضویت قبلی ثبت نشده"
+    if j and j["joined_at"]:
+        d=datetime.fromisoformat(j["joined_at"]);joined=f"{d:%Y/%m/%d} / {JalaliDateTime(d).strftime('%Y/%m/%d')} / {Gregorian(d.year,d.month,d.day).to_hijri()}"
+    await msg.reply_text(f"👤 {escape(target.full_name)}\nنام کاربری: @{target.username or 'ندارد'}\nشناسه عددی: <code>{target.id}</code>\nپروفایل: tg://user?id={target.id}\nکل پیام‌های ثبت‌شده: {s['total'] if s else 0}\nپیام امروز: {s['today'] if s and s['day']==datetime.now(TEHRAN).date().isoformat() else 0}\nعضویت میلادی/شمسی/قمری: {joined}",parse_mode=ParseMode.HTML)
+async def group_message(update,ctx):
+    m=update.effective_message;ch=update.effective_chat;u=update.effective_user
+    if not m or not u or u.is_bot:return
+    day=datetime.now(TEHRAN).date().isoformat()
+    with db() as con:
+        s=con.execute("SELECT total,day FROM group_stats WHERE chat_id=? AND user_id=?",(ch.id,u.id)).fetchone()
+        if s and s["day"]==day:con.execute("UPDATE group_stats SET total=total+1,today=today+1 WHERE chat_id=? AND user_id=?",(ch.id,u.id))
+        elif s:con.execute("UPDATE group_stats SET total=total+1,today=1,day=? WHERE chat_id=? AND user_id=?",(day,ch.id,u.id))
+        else:con.execute("INSERT INTO group_stats(chat_id,user_id,total,today,day) VALUES(?,?,1,1,?)",(ch.id,u.id,day))
+    t=(m.text or m.caption or "").strip();low=t.lower()
+    if low in ("زمان","time","/time"):await group_time(update,ctx);return
+    if low in ("نرخ ارز","نرخ","قیمت","/rates"):await show_rates(ch.id,ctx);return
+    if low in ("پنل","panel","/panel"):await group_panel(update,ctx);return
+    if not m.reply_to_message or not m.reply_to_message.from_user:return
+    target=m.reply_to_message.from_user
+    if low in ("اطلاعات","info","مشخصات","تاریخ عضویت","join"):await group_info(m,target,ch.id);return
+    owner=await gowner(ch.id,u.id,ctx);admin=await gadmin(ch.id,u.id,ctx)
+    if low in ("تنظیم مدیر","setadmin"):
+        if not owner:await m.reply_text("فقط مالک گروه می‌تواند مدیر تعیین کند.");return
+        with db() as con:con.execute("INSERT OR REPLACE INTO group_managers VALUES(?,?,?,?)",(ch.id,target.id,u.id,now()))
+        await m.reply_text("✅ کاربر فقط در همین گروه مدیر شد.");return
+    if low in ("عزل مدیر","removeadmin"):
+        if not owner:await m.reply_text("فقط مالک گروه.");return
+        with db() as con:con.execute("DELETE FROM group_managers WHERE chat_id=? AND user_id=?",(ch.id,target.id))
+        await m.reply_text("رتبه مدیر برداشته شد.");return
+    if not admin:return
+    if low in ("قفل گروه","lock","/lock"): 
+        try:await glock(ch.id,ctx,True)
+        except Exception:await m.reply_text("ربات به دسترسی محدود کردن اعضا نیاز دارد.")
+    elif low in ("باز کردن گروه","unlock","/unlock"):
+        try:await glock(ch.id,ctx,False)
+        except Exception:await m.reply_text("باز کردن گروه ناموفق بود.")
+    elif low in ("بن","اخراج","کیک","kick","ban"):
+        try:
+            await ctx.bot.ban_chat_member(ch.id,target.id)
+            if low in ("اخراج","کیک","kick"):await ctx.bot.unban_chat_member(ch.id,target.id)
+            await m.reply_text("✅ کاربر از گروه اخراج شد.")
+        except Exception:await m.reply_text("اخراج انجام نشد؛ دسترسی ربات یا رتبه کاربر را بررسی کن.")
+    elif low=="سکوت" or low.startswith("سکوت ") or low=="mute":
+        from telegram import ChatPermissions
+        parts=low.split();mins=int(parts[1]) if len(parts)>1 and parts[1].isdigit() else 0
+        until=datetime.now(timezone.utc)+timedelta(minutes=min(mins,525600)) if mins else None
+        try:
+            await ctx.bot.restrict_chat_member(ch.id,target.id,ChatPermissions(can_send_messages=False),until_date=until)
+            await m.reply_text("🔇 سکوت شد." if not mins else f"🔇 سکوت برای {mins} دقیقه اعمال شد.")
+        except Exception:await m.reply_text("سکوت انجام نشد.")
+    elif low in ("حذف سکوت","رفع سکوت","unmute"):
+        from telegram import ChatPermissions
+        p=ChatPermissions(can_send_messages=True,can_send_audios=True,can_send_documents=True,can_send_photos=True,can_send_videos=True,can_send_video_notes=True,can_send_voice_notes=True,can_send_polls=True,can_send_other_messages=True,can_add_web_page_previews=True)
+        try:await ctx.bot.restrict_chat_member(ch.id,target.id,p);await m.reply_text("🔊 سکوت برداشته شد.")
+        except Exception:await m.reply_text("رفع سکوت انجام نشد.")
+async def group_join(update,ctx):
+    x=update.chat_member
+    if x and x.new_chat_member.status in ("member","restricted","administrator") and x.old_chat_member.status in ("left","kicked"):
+        with db() as con:con.execute("INSERT OR REPLACE INTO group_members VALUES(?,?,?)",(x.chat.id,x.new_chat_member.user.id,x.date.astimezone(TEHRAN).isoformat()))
+        with db() as con:r=con.execute("SELECT welcome FROM group_settings WHERE chat_id=?",(x.chat.id,)).fetchone()
+        if not r or r["welcome"]:
+            try:await ctx.bot.send_message(x.chat.id,"👋 خوش اومدی "+escape(x.new_chat_member.user.full_name))
+            except Exception:pass
+async def group_buttons(update,ctx):
+    q=update.callback_query;p=q.data.split(":");cid=int(p[-1])
+    if not await gadmin(cid,q.from_user.id,ctx):await q.answer("دسترسی ندارید",show_alert=True);return
+    await q.answer()
+    if p[0]=="gxlock":await glock(cid,ctx,True)
+    elif p[0]=="gxunlock":await glock(cid,ctx,False)
+    elif p[0]=="gxstatus":
+        with db() as con:
+            a=con.execute("SELECT COUNT(*) n FROM group_members WHERE chat_id=?",(cid,)).fetchone()["n"]
+            b=con.execute("SELECT COUNT(*) n FROM group_managers WHERE chat_id=?",(cid,)).fetchone()["n"]
+        await q.message.reply_text(f"اعضای ثبت‌شده: {a}\nمدیران اختصاصی: {b}")
+    elif p[0]=="gxtoggle":
+        col={"link":"anti_link","welcome":"welcome"}.get(p[1])
+        with db() as con:
+            con.execute("INSERT OR IGNORE INTO group_settings(chat_id) VALUES(?)",(cid,))
+            con.execute(f"UPDATE group_settings SET {col}=1-{col} WHERE chat_id=?",(cid,))
+            v=con.execute(f"SELECT {col} FROM group_settings WHERE chat_id=?",(cid,)).fetchone()[0]
+        await q.message.reply_text("فعال شد." if v else "غیرفعال شد.")
+
+
 async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     member = update.my_chat_member
@@ -456,6 +575,10 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("id", show_id))
+    app.add_handler(CommandHandler("panel", group_panel))
+    app.add_handler(CommandHandler("time", group_time))
+    app.add_handler(CommandHandler("rates", rates_command))
+    app.add_handler(ChatMemberHandler(group_join, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, on_message))
