@@ -474,7 +474,7 @@ async def process_group_message(update, ctx):
 
 
 async def welcome_message(chat_id, user, chat, ctx):
-    from main import db
+    db = _main_api().db
     with db() as con:
         row = con.execute("SELECT welcome_text FROM group_mod_settings WHERE chat_id=?",
                           (chat_id,)).fetchone()
