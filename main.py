@@ -68,6 +68,10 @@ def init_db():
         CREATE TABLE IF NOT EXISTS group_settings(chat_id INTEGER PRIMARY KEY,anti_link INTEGER DEFAULT 0,anti_spam INTEGER DEFAULT 0,welcome INTEGER DEFAULT 1);
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_bundle_items_token ON bundle_items(token)")
+        try:
+            con.execute("ALTER TABLE group_settings ADD COLUMN anti_spam INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
 
 
 def now():
