@@ -534,11 +534,20 @@ async def group_message(update,ctx):
     owner=await gowner(ch.id,u.id,ctx);admin=await gadmin(ch.id,u.id,ctx)
     if low in ("تنظیم مدیر","setadmin"):
         if not owner:await m.reply_text("فقط مالک گروه می‌تواند مدیر تعیین کند.");return
-        with db() as con:con.execute("INSERT OR REPLACE INTO group_managers VALUES(?,?,?,?)",(ch.id,target.id,u.id,now()))
-        await m.reply_text("✅ کاربر فقط در همین گروه مدیر شد.");return
+        if target.is_bot or target.id==u.id:
+            await m.reply_text("این کاربر قابل انتخاب نیست."); return
+        try:
+            await ctx.bot.promote_chat_member(ch.id,target.id,can_manage_chat=True,can_delete_messages=True,can_manage_video_chats=True,can_restrict_members=True,can_promote_members=False,can_change_info=True,can_invite_users=True,can_pin_messages=True,can_post_stories=True,can_edit_stories=True,can_delete_stories=True)
+            with db() as con:con.execute("INSERT OR REPLACE INTO group_managers VALUES(?,?,?,?)",(ch.id,target.id,u.id,now()))
+            await m.reply_text("✅ کاربر در همین گروه مدیر شد و دسترسی‌های مدیریتی گروه را گرفت.")
+        except Exception:
+            await m.reply_text("تعیین مدیر انجام نشد؛ ربات باید دسترسی افزودن مدیر داشته باشد و رتبه‌اش از کاربر بالاتر باشد.")
+        return
     if low in ("عزل مدیر","removeadmin"):
         if not owner:await m.reply_text("فقط مالک گروه.");return
         with db() as con:con.execute("DELETE FROM group_managers WHERE chat_id=? AND user_id=?",(ch.id,target.id))
+        try: await ctx.bot.promote_chat_member(ch.id,target.id,can_manage_chat=False,can_delete_messages=False,can_manage_video_chats=False,can_restrict_members=False,can_promote_members=False,can_change_info=False,can_invite_users=False,can_pin_messages=False)
+        except Exception: pass
         await m.reply_text("رتبه مدیر برداشته شد.");return
     if not admin:return
     if low in ("قفل گروه","lock","/lock"): 
