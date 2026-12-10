@@ -246,7 +246,7 @@ def process_update(update, storage=False):
             home(chat_id, uid)
         return
     if text in ("/id", "شناسه"):
-        send(MAIN_TOKEN, chat_id, f"شناسه روبیکا: {uid}")
+        send(MAIN_TOKEN, chat_id, f"شناسه کاربری روبیکا (برای RUBIKA_ADMIN_IDS): {uid}\\nشناسه چت خصوصی (برای RUBIKA_STORAGE_CHAT_ID): {chat_id}")
         return
     if text.startswith("/addadmin") and uid in ROOT_ADMINS:
         parts = text.split()
