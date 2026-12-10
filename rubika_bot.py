@@ -223,7 +223,7 @@ def process_update(update, storage=False):
     button_id = (aux.get("button_id") or "").strip()
     if storage:
         if text in ("/id", "شناسه"):
-            send(STORE_TOKEN, chat_id, f"شناسه کاربری روبیکا: {uid}\\nشناسه چت خصوصی: {chat_id}")
+            send(STORE_TOKEN, chat_id, f"شناسه کاربری روبیکا: {uid}\nشناسه چت خصوصی: {chat_id}")
             return
         payload = start_id
         if not payload and text.startswith("/start"):
@@ -249,7 +249,7 @@ def process_update(update, storage=False):
             home(chat_id, uid)
         return
     if text in ("/id", "شناسه"):
-        send(MAIN_TOKEN, chat_id, f"شناسه کاربری روبیکا (برای RUBIKA_ADMIN_IDS): {uid}\\nشناسه چت خصوصی (برای RUBIKA_STORAGE_CHAT_ID): {chat_id}")
+        send(MAIN_TOKEN, chat_id, f"شناسه کاربری روبیکا (برای RUBIKA_ADMIN_IDS): {uid}\nشناسه چت خصوصی (برای RUBIKA_STORAGE_CHAT_ID): {chat_id}")
         return
     if text.startswith("/addadmin") and uid in ROOT_ADMINS:
         parts = text.split()
