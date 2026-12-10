@@ -459,13 +459,14 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         token = data.split(":", 1)[1]
         with db() as con:
             row = con.execute(
-                "SELECT b.active,COUNT(i.id) AS file_count FROM bundles b "
+                "SELECT b.active,COUNT(i.id) AS file_count,COUNT(i.storage_file_id) AS stored_count FROM bundles b "
                 "LEFT JOIN bundle_items i ON i.token=b.token WHERE b.token=? GROUP BY b.token", (token,)
             ).fetchone()
         if not row:
             await q.edit_message_text("این لینک پیدا نشد.", reply_markup=share_keyboard(uid))
             return
-        link = f"https://t.me/{STORAGE_BOT_USERNAME}?start=f_{token}"
+        target_username = STORAGE_BOT_USERNAME if row["stored_count"] == row["file_count"] and row["file_count"] else BOT_USERNAME
+        link = f"https://t.me/{target_username}?start=f_{token}"
         status = "فعال 🟢" if row["active"] else "غیرفعال ⚫"
         buttons = []
         if row["active"]:
