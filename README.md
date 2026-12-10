@@ -40,11 +40,11 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ## راه‌اندازی در Railway
 
 1. مخزن `matinmk2218-collab/Self` را Deploy کن.
-2. هر شش متغیر بالا را در Variables قرار بده.
+2. متغیرهای تلگرام را طبق جدول بالا وارد کن؛ برای فعال‌سازی روبیکا، چهار متغیر `RUBIKA_*` را هم تکمیل کن.
 3. یک Volume بساز و Mount Path را `/data` قرار بده.
 4. Start Command را `python main.py` قرار بده.
-5. تعداد Replicas را روی 1 بگذار؛ هر دو ربات با polling در یک پردازه اجرا می‌شوند.
-6. Deploy کن و در Logs اتصال هر دو ربات را بررسی کن.
+5. تعداد Replicas را روی 1 بگذار؛ ربات‌های تلگرام و روبیکا با polling در یک پردازه اجرا می‌شوند.
+6. Deploy کن و در Logs اتصال هر چهار ربات را بررسی کن.
 
 
 ## نسخه روبیکا
