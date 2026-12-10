@@ -116,11 +116,11 @@ def is_admin(user_id):
 
 def home_keyboard(user_id):
     rows = [
-        [InlineKeyboardButton("📁 ارسال فایل با لینک", callback_data="share"),
-         InlineKeyboardButton("💱 نرخ ارز", callback_data="rates")],
+        [InlineKeyboardButton("💱 نرخ ارز", callback_data="rates")],
         [InlineKeyboardButton("🔐 رمزی کردن پیام", callback_data="crypto")],
     ]
     if is_admin(user_id):
+        rows.insert(0, [InlineKeyboardButton("📁 ساخت لینک فایل", callback_data="share")])
         rows.append([InlineKeyboardButton("📢 ارسال پیام به گروه‌ها", callback_data="broadcast")])
         rows.append([InlineKeyboardButton("⚙️ پنل ادمین", callback_data="admin")])
     return InlineKeyboardMarkup(rows)
@@ -379,6 +379,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await moderation.handle_callback(update,context); return
     if data.startswith(("gxlock:","gxunlock:","gxstatus:","gxtoggle:")):
         await group_buttons(update,context); return
+    if data.startswith("share") and not is_admin(uid):
+        await q.answer("⛔ بخش ساخت لینک فقط مخصوص ادمین‌های ربات است.", show_alert=True)
+        return
     await q.answer()
 
     if data == "home":
@@ -561,6 +564,12 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     mode = context.user_data.get("mode")
+    if mode == "share_wait" and not is_admin(uid):
+        context.user_data.pop("mode", None)
+        context.user_data.pop("share_items", None)
+        context.user_data.pop("share_mode", None)
+        await msg.reply_text("⛔ بخش ساخت لینک فقط مخصوص ادمین‌های ربات است.")
+        return
     if mode == "share_wait":
         item = extract_file(msg)
         if not item:
