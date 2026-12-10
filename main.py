@@ -1,5 +1,8 @@
 import os
 import re
+import asyncio
+import io
+import signal
 import sqlite3
 import secrets
 import hashlib
@@ -12,7 +15,7 @@ import requests
 from bs4 import BeautifulSoup
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputFile
 from telegram.constants import ChatType, ParseMode
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler, MessageHandler,
@@ -29,7 +32,12 @@ ADMIN_IDS_RAW = os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", "")).strip()
 ADMIN_IDS = {int(x.strip()) for x in ADMIN_IDS_RAW.split(",") if x.strip().isdigit()}
 DB_PATH = os.getenv("DB_PATH", "data/bot.sqlite3").strip()
 APP_SECRET = os.getenv("APP_SECRET", "").strip()
+STORAGE_BOT_TOKEN = os.getenv("STORAGE_BOT_TOKEN", "").strip()
+STORAGE_BOT_ID_RAW = os.getenv("STORAGE_BOT_ID", "").strip()
 BOT_USERNAME = ""
+STORAGE_BOT_USERNAME = ""
+STORAGE_APP = None
+STORAGE_CHAT_ID = min(ADMIN_IDS) if ADMIN_IDS else None
 TGJU_DOLLAR_URL = "https://www.tgju.org/profile/price_dollar_rl"
 TGJU_GOLD_URL = "https://www.tgju.org/profile/geram18"
 
@@ -39,6 +47,9 @@ if not ADMIN_IDS:
     raise RuntimeError("ADMIN_IDS is required (comma-separated Telegram numeric user IDs)")
 if not APP_SECRET:
     raise RuntimeError("APP_SECRET is required; generate a Fernet key and set it in Railway Variables")
+if not STORAGE_BOT_TOKEN or not STORAGE_BOT_ID_RAW.isdigit():
+    raise RuntimeError("STORAGE_BOT_TOKEN and numeric STORAGE_BOT_ID are required")
+STORAGE_BOT_ID = int(STORAGE_BOT_ID_RAW)
 
 try:
     FERNET = Fernet(APP_SECRET.encode())
@@ -59,6 +70,7 @@ def init_db():
     with db() as con:
         con.executescript("""
         CREATE TABLE IF NOT EXISTS users(user_id INTEGER PRIMARY KEY, first_seen TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bot_admins(user_id INTEGER PRIMARY KEY, added_by INTEGER NOT NULL, added_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS bundles(token TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS bundle_items(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL, file_type TEXT NOT NULL, file_id TEXT NOT NULL, caption TEXT);
         CREATE TABLE IF NOT EXISTS groups(chat_id INTEGER PRIMARY KEY, title TEXT, added_at TEXT NOT NULL);
@@ -69,6 +81,12 @@ def init_db():
         CREATE TABLE IF NOT EXISTS group_settings(chat_id INTEGER PRIMARY KEY,anti_link INTEGER DEFAULT 0,anti_spam INTEGER DEFAULT 0,welcome INTEGER DEFAULT 1);
         """)
         moderation.init_schema(con)
+        for admin_id in ADMIN_IDS:
+            con.execute("INSERT OR IGNORE INTO bot_admins(user_id,added_by,added_at) VALUES(?,?,?)", (admin_id, admin_id, now()))
+        try:
+            con.execute("ALTER TABLE bundle_items ADD COLUMN storage_file_id TEXT")
+        except sqlite3.OperationalError:
+            pass
         con.execute("CREATE INDEX IF NOT EXISTS idx_bundle_items_token ON bundle_items(token)")
         try:
             con.execute("ALTER TABLE group_settings ADD COLUMN anti_spam INTEGER NOT NULL DEFAULT 0")
@@ -86,7 +104,10 @@ def now():
 
 
 def is_admin(user_id):
-    return user_id in ADMIN_IDS
+    if not user_id:
+        return False
+    with db() as con:
+        return con.execute("SELECT 1 FROM bot_admins WHERE user_id=?", (user_id,)).fetchone() is not None
 
 
 def home_keyboard(user_id):
@@ -179,12 +200,93 @@ def extract_file(message):
         return {"type": "photo", "file_id": message.photo[-1].file_id, "caption": caption}
     for attr, typ in (
         ("video", "video"), ("document", "document"), ("audio", "audio"),
-        ("animation", "animation"), ("voice", "voice"), ("video_note", "video_note")
+        ("animation", "animation"), ("voice", "voice"), ("video_note", "video_note"), ("sticker", "sticker")
     ):
         obj = getattr(message, attr, None)
         if obj:
-            return {"type": typ, "file_id": obj.file_id, "caption": caption}
+            return {"type": typ, "file_id": obj.file_id, "caption": caption, "file_name": getattr(obj, "file_name", None)}
     return None
+
+
+async def store_file_in_storage(item, context):
+    """Re-upload a primary-bot file through the storage bot so its file_id belongs to that bot."""
+    if STORAGE_APP is None:
+        raise RuntimeError("Storage bot is not initialized")
+    source_file = await context.bot.get_file(item["file_id"])
+    buffer = io.BytesIO()
+    await source_file.download_to_memory(out=buffer)
+    buffer.seek(0)
+    kind = item["type"]
+    filename = item.get("file_name") or f"shared_{kind}"
+    upload = InputFile(buffer, filename=filename)
+    sender = getattr(STORAGE_APP.bot, f"send_{kind}", None)
+    if sender is None:
+        raise ValueError(f"Unsupported media type: {kind}")
+    kwargs = {"chat_id": STORAGE_CHAT_ID, kind: upload}
+    if item.get("caption") and kind not in ("video_note", "sticker"):
+        kwargs["caption"] = item["caption"]
+    sent = await sender(**kwargs)
+    media = getattr(sent, kind, None)
+    if kind == "photo" and media:
+        media = media[-1]
+    if media is None or not getattr(media, "file_id", None):
+        raise RuntimeError("Storage bot did not return a reusable file_id")
+    return media.file_id
+
+
+async def delete_storage_delivery(bot, chat_id, message_ids):
+    await asyncio.sleep(30)
+    for message_id in message_ids:
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+        except Exception:
+            log.info("Could not delete delivered storage message %s", message_id)
+
+
+async def storage_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    payload = context.args[0] if context.args else ""
+    if not payload.startswith("f_"):
+        await update.effective_message.reply_text("برای دریافت فایل، لینک اختصاصی را باز کن و دکمه Start را بزن.")
+        return
+    token = payload[2:]
+    with db() as con:
+        bundle = con.execute("SELECT token FROM bundles WHERE token=?", (token,)).fetchone()
+        items = con.execute(
+            "SELECT file_type,storage_file_id,caption FROM bundle_items WHERE token=? ORDER BY id", (token,)
+        ).fetchall()
+    if not bundle or not items or any(not row["storage_file_id"] for row in items):
+        await context.bot.send_message(chat_id, "❌ این لینک نامعتبر است یا فایل‌های آن در دسترس نیستند.")
+        return
+    sent_ids = []
+    methods = {
+        "photo": context.bot.send_photo, "video": context.bot.send_video,
+        "document": context.bot.send_document, "audio": context.bot.send_audio,
+        "animation": context.bot.send_animation, "voice": context.bot.send_voice,
+        "video_note": context.bot.send_video_note, "sticker": context.bot.send_sticker,
+    }
+    for item in items:
+        kind = item["file_type"]
+        sender = methods.get(kind)
+        if sender is None:
+            continue
+        kwargs = {"chat_id": chat_id, kind: item["storage_file_id"]}
+        if item["caption"] and kind not in ("video_note", "sticker"):
+            kwargs["caption"] = item["caption"]
+        try:
+            sent = await sender(**kwargs)
+            sent_ids.append(sent.message_id)
+        except Exception:
+            log.exception("Storage bot could not deliver item from bundle %s", token)
+    if not sent_ids:
+        await context.bot.send_message(chat_id, "⚠️ ارسال فایل‌ها انجام نشد.")
+        return
+    warning = await context.bot.send_message(
+        chat_id,
+        "تمام فایل‌ها را ذخیره کن! پیام‌های ارسال‌شده فقط تا ۳۰ ثانیه دیگر در این گفتگو باقی می‌مانند و سپس حذف می‌شوند."
+    )
+    sent_ids.append(warning.message_id)
+    context.application.create_task(delete_storage_delivery(context.bot, chat_id, sent_ids))
 
 
 def normalize_digits(value):
@@ -256,9 +358,14 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "share":
         context.user_data["mode"] = "share_wait"
         context.user_data["share_items"] = []
+        share_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🤖 شروع ربات ذخیره‌ساز", url=f"https://t.me/{STORAGE_BOT_USERNAME}")],
+            [InlineKeyboardButton("⬅️ بازگشت", callback_data="home")],
+        ])
         await q.edit_message_text(
-            "📁 عکس، فیلم، فایل یا پیام صوتی اول رو بفرست. بعد از هر فایل می‌پرسم فایل دیگه‌ای هم داری؟",
-            reply_markup=back_keyboard()
+            "📁 عکس، فیلم یا فایل‌هات رو بفرست. فایل‌ها در ربات دوم ذخیره می‌شن و لینک نهایی هم مربوط به همون ربات خواهد بود.\n\n"
+            "نکته: ادمین اصلی باید یک‌بار ربات ذخیره‌ساز رو Start کرده باشه تا ذخیره‌سازی فعال بشه.",
+            reply_markup=share_kb
         )
     elif data == "share_yes":
         context.user_data["mode"] = "share_wait"
@@ -272,10 +379,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with db() as con:
             con.execute("INSERT INTO bundles(token,owner_id,created_at) VALUES(?,?,?)", (token, uid, now()))
             con.executemany(
-                "INSERT INTO bundle_items(token,file_type,file_id,caption) VALUES(?,?,?,?)",
-                [(token, item["type"], item["file_id"], item.get("caption")) for item in items]
+                "INSERT INTO bundle_items(token,file_type,file_id,caption,storage_file_id) VALUES(?,?,?,?,?)",
+                [(token, item["type"], item["file_id"], item.get("caption"), item.get("storage_file_id")) for item in items]
             )
-        link = f"https://t.me/{BOT_USERNAME}?start=f_{token}"
+        link = f"https://t.me/{STORAGE_BOT_USERNAME}?start=f_{token}"
         context.user_data.pop("share_items", None)
         context.user_data.pop("mode", None)
         await q.edit_message_text(
@@ -338,10 +445,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             users = con.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
             groups = con.execute("SELECT COUNT(*) AS n FROM groups").fetchone()["n"]
             bundles = con.execute("SELECT COUNT(*) AS n FROM bundles").fetchone()["n"]
+            admins = con.execute("SELECT COUNT(*) AS n FROM bot_admins").fetchone()["n"]
         await q.edit_message_text(
             f"⚙️ <b>پنل ادمین</b>\n\n👥 کاربران ثبت‌شده: {users}\n"
             f"👨‍👩‍👧‍👦 گروه‌های ثبت‌شده: {groups}\n📁 لینک‌های فایل ساخته‌شده: {bundles}\n"
-            f"🛡 تعداد ادمین‌های تنظیم‌شده: {len(ADMIN_IDS)}",
+            f"🛡 تعداد ادمین‌ها: {admins}\n"
+            "برای افزودن/حذف ادمین: /addadmin یا /removeadmin",
             reply_markup=back_keyboard(), parse_mode=ParseMode.HTML
         )
 
@@ -361,7 +470,20 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if mode == "share_wait":
         item = extract_file(msg)
         if not item:
-            await msg.reply_text("لطفاً عکس، ویدیو، فایل، صدا یا پیام ویدیویی بفرست.")
+            await msg.reply_text("لطفاً عکس، ویدیو، فایل، صدا، استیکر یا پیام ویدیویی بفرست.")
+            return
+        try:
+            item["storage_file_id"] = await store_file_in_storage(item, context)
+        except Exception:
+            log.exception("Could not store shared media through the secondary bot")
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("🤖 باز کردن ربات ذخیره‌ساز", url=f"https://t.me/{STORAGE_BOT_USERNAME}")
+            ]])
+            await msg.reply_text(
+                "⚠️ ذخیره فایل در ربات دوم انجام نشد. ادمین اصلی باید ربات ذخیره‌ساز را یک‌بار Start کند. "
+                "همچنین فایل‌های بزرگ‌تر از محدودیت دانلود Bot API ممکن است پذیرفته نشوند.",
+                reply_markup=kb
+            )
             return
         context.user_data.setdefault("share_items", []).append(item)
         count = len(context.user_data["share_items"])
@@ -442,7 +564,7 @@ async def gowner(cid,uid,ctx):
     try:return (await ctx.bot.get_chat_member(cid,uid)).status=="creator"
     except Exception:return False
 async def gadmin(cid,uid,ctx):
-    if uid in ADMIN_IDS:return True
+    if is_admin(uid):return True
     try:
         if (await ctx.bot.get_chat_member(cid,uid)).status in ("creator","administrator"):return True
     except Exception:pass
@@ -642,6 +764,36 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
             con.execute("DELETE FROM groups WHERE chat_id=?", (chat.id,))
 
 
+async def add_admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("⛔ فقط ادمین اصلی می‌تواند ادمین جدید اضافه کند.")
+        return
+    if len(context.args) != 1 or not context.args[0].isdigit():
+        await update.effective_message.reply_text("فرمت صحیح: /addadmin 123456789")
+        return
+    target_id = int(context.args[0])
+    with db() as con:
+        con.execute("INSERT OR IGNORE INTO bot_admins(user_id,added_by,added_at) VALUES(?,?,?)",
+                    (target_id, update.effective_user.id, now()))
+    await update.effective_message.reply_text(f"✅ کاربر <code>{target_id}</code> به ادمین‌های ربات اضافه شد.", parse_mode=ParseMode.HTML)
+
+
+async def remove_admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("⛔ فقط ادمین اصلی می‌تواند ادمین حذف کند.")
+        return
+    if len(context.args) != 1 or not context.args[0].isdigit():
+        await update.effective_message.reply_text("فرمت صحیح: /removeadmin 123456789")
+        return
+    target_id = int(context.args[0])
+    if target_id in ADMIN_IDS:
+        await update.effective_message.reply_text("ادمین اصلی از طریق دستور قابل حذف نیست.")
+        return
+    with db() as con:
+        con.execute("DELETE FROM bot_admins WHERE user_id=?", (target_id,))
+    await update.effective_message.reply_text(f"✅ دسترسی ادمین <code>{target_id}</code> حذف شد.", parse_mode=ParseMode.HTML)
+
+
 async def show_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"🆔 شناسه عددی تلگرام شما: `{update.effective_user.id}`", parse_mode=ParseMode.MARKDOWN)
 
@@ -664,12 +816,16 @@ async def rates_command(update, context):
     await show_rates(update.effective_chat.id, context)
 
 
-def main():
+async def run_applications():
+    global STORAGE_APP, BOT_USERNAME, STORAGE_BOT_USERNAME
     init_db()
-    app = Application.builder().token(TOKEN).post_init(post_init).build()
+    app = Application.builder().token(TOKEN).build()
+    STORAGE_APP = Application.builder().token(STORAGE_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("id", show_id))
+    app.add_handler(CommandHandler("addadmin", add_admin_command))
+    app.add_handler(CommandHandler("removeadmin", remove_admin_command))
     app.add_handler(CommandHandler("panel", group_panel))
     app.add_handler(CommandHandler("time", group_time))
     app.add_handler(CommandHandler("rates", rates_command))
@@ -679,8 +835,48 @@ def main():
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, on_message))
-    log.info("Bot is running...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    STORAGE_APP.add_handler(CommandHandler("start", storage_start))
+
+    await app.initialize()
+    await STORAGE_APP.initialize()
+    primary_me = await app.bot.get_me()
+    storage_me = await STORAGE_APP.bot.get_me()
+    if storage_me.id != STORAGE_BOT_ID:
+        raise RuntimeError(
+            f"STORAGE_BOT_ID mismatch: configured {STORAGE_BOT_ID}, token belongs to {storage_me.id}"
+        )
+    BOT_USERNAME = primary_me.username or ""
+    STORAGE_BOT_USERNAME = storage_me.username or ""
+    app.bot_data["root_admin_ids"] = ADMIN_IDS
+    log.info("Main bot connected as @%s", BOT_USERNAME)
+    log.info("Storage bot connected as @%s", STORAGE_BOT_USERNAME)
+
+    await app.start()
+    await STORAGE_APP.start()
+    app.create_task(group_schedule_loop(app))
+    await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+    await STORAGE_APP.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+    log.info("Both bots are running...")
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+    try:
+        await stop_event.wait()
+    finally:
+        await app.updater.stop()
+        await STORAGE_APP.updater.stop()
+        await app.stop()
+        await STORAGE_APP.stop()
+        await app.shutdown()
+        await STORAGE_APP.shutdown()
+
+
+def main():
+    asyncio.run(run_applications())
 
 
 if __name__ == "__main__":
