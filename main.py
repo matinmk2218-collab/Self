@@ -87,6 +87,10 @@ def init_db():
             con.execute("ALTER TABLE bundle_items ADD COLUMN storage_file_id TEXT")
         except sqlite3.OperationalError:
             pass
+        try:
+            con.execute("ALTER TABLE bundles ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+        except sqlite3.OperationalError:
+            pass
         con.execute("CREATE INDEX IF NOT EXISTS idx_bundle_items_token ON bundle_items(token)")
         try:
             con.execute("ALTER TABLE group_settings ADD COLUMN anti_spam INTEGER NOT NULL DEFAULT 0")
@@ -120,6 +124,32 @@ def home_keyboard(user_id):
         rows.append([InlineKeyboardButton("📢 ارسال پیام به گروه‌ها", callback_data="broadcast")])
         rows.append([InlineKeyboardButton("⚙️ پنل ادمین", callback_data="admin")])
     return InlineKeyboardMarkup(rows)
+
+
+def share_keyboard(user_id):
+    rows = [
+        [InlineKeyboardButton("📄 ارسال تکی", callback_data="share_single")],
+        [InlineKeyboardButton("📚 ارسال همگانی", callback_data="share_bulk")],
+    ]
+    if is_admin(user_id):
+        rows.append([InlineKeyboardButton("🔗 لینک‌های ساخته‌شده", callback_data="share_list")])
+    rows.extend([
+        [InlineKeyboardButton("🤖 شروع ربات ذخیره‌ساز", url=f"https://t.me/{STORAGE_BOT_USERNAME}")],
+        [InlineKeyboardButton("⬅️ بازگشت", callback_data="home")],
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def share_links_keyboard(rows):
+    buttons = []
+    for row in rows:
+        status = "🟢" if row["active"] else "⚫"
+        buttons.append([InlineKeyboardButton(
+            f"{status} {row['token']} · {row['file_count']} فایل",
+            callback_data=f"share_view:{row['token']}"
+        )])
+    buttons.append([InlineKeyboardButton("⬅️ بخش ساخت لینک", callback_data="share")])
+    return InlineKeyboardMarkup(buttons)
 
 
 def back_keyboard(target="home"):
@@ -166,12 +196,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def deliver_bundle(chat_id, token, context):
     with db() as con:
-        bundle = con.execute("SELECT token FROM bundles WHERE token=?", (token,)).fetchone()
+        bundle = con.execute("SELECT token,active FROM bundles WHERE token=?", (token,)).fetchone()
         items = con.execute(
             "SELECT file_type,file_id,caption FROM bundle_items WHERE token=? ORDER BY id", (token,)
         ).fetchall()
-    if not bundle or not items:
-        await context.bot.send_message(chat_id, "❌ این لینک نامعتبره یا فایل‌ها در دسترس نیستن.")
+    if not bundle or not bundle["active"] or not items:
+        await context.bot.send_message(chat_id, "❌ این لینک نامعتبره، غیرفعال شده یا فایل‌ها در دسترس نیستن.")
         return
     await context.bot.send_message(chat_id, "📥 فایل‌های این لینک در حال ارسال هستن:")
     for item in items:
@@ -251,11 +281,11 @@ async def storage_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     token = payload[2:]
     with db() as con:
-        bundle = con.execute("SELECT token FROM bundles WHERE token=?", (token,)).fetchone()
+        bundle = con.execute("SELECT token,active FROM bundles WHERE token=?", (token,)).fetchone()
         items = con.execute(
             "SELECT file_type,storage_file_id,caption FROM bundle_items WHERE token=? ORDER BY id", (token,)
         ).fetchall()
-    if not bundle or not items or any(not row["storage_file_id"] for row in items):
+    if not bundle or not bundle["active"] or not items or any(not row["storage_file_id"] for row in items):
         await context.bot.send_message(chat_id, "❌ این لینک نامعتبر است یا فایل‌های آن در دسترس نیستند.")
         return
     sent_ids = []
@@ -354,23 +384,35 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "home":
         context.user_data.pop("mode", None)
         context.user_data.pop("share_items", None)
+        context.user_data.pop("share_mode", None)
         await show_home(update, context, edit=True)
     elif data == "share":
+        context.user_data.pop("mode", None)
+        context.user_data.pop("share_items", None)
+        context.user_data.pop("share_mode", None)
+        await q.edit_message_text(
+            "📁 <b>ساخت لینک اختصاصی</b>\nروش ارسال فایل‌ها رو انتخاب کن:",
+            reply_markup=share_keyboard(uid), parse_mode=ParseMode.HTML
+        )
+    elif data in ("share_single", "share_bulk"):
         context.user_data["mode"] = "share_wait"
         context.user_data["share_items"] = []
-        share_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🤖 شروع ربات ذخیره‌ساز", url=f"https://t.me/{STORAGE_BOT_USERNAME}")],
-            [InlineKeyboardButton("⬅️ بازگشت", callback_data="home")],
-        ])
+        context.user_data["share_mode"] = "single" if data == "share_single" else "bulk"
+        if data == "share_single":
+            prompt = "📄 <b>ارسال تکی</b>\nیک فایل یا ویدیو بفرست. بعد از هر فایل می‌تونی ادامه بدی یا لینک رو بسازی."
+        else:
+            prompt = "📚 <b>ارسال همگانی</b>\nفایل‌ها یا ویدیوها رو یکی‌یکی یا به‌صورت Forward بفرست. وقتی تمام شد، دکمه پایان رو بزن."
         await q.edit_message_text(
-            "📁 عکس، فیلم یا فایل‌هات رو بفرست. فایل‌ها در ربات دوم ذخیره می‌شن و لینک نهایی هم مربوط به همون ربات خواهد بود.\n\n"
-            "نکته: ادمین اصلی باید یک‌بار ربات ذخیره‌ساز رو Start کرده باشه تا ذخیره‌سازی فعال بشه.",
-            reply_markup=share_kb
+            prompt + "\n\nفایل‌ها در ربات دوم ذخیره می‌شن. ادمین اصلی باید قبلاً ربات ذخیره‌ساز رو Start کرده باشه.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🤖 شروع ربات ذخیره‌ساز", url=f"https://t.me/{STORAGE_BOT_USERNAME}")],
+                [InlineKeyboardButton("❌ انصراف", callback_data="share_cancel")],
+            ]), parse_mode=ParseMode.HTML
         )
     elif data == "share_yes":
         context.user_data["mode"] = "share_wait"
         await q.edit_message_text("➕ فایل بعدی رو بفرست.", reply_markup=back_keyboard())
-    elif data == "share_no":
+    elif data in ("share_no", "share_finish"):
         items = context.user_data.get("share_items", [])
         if not items:
             await q.edit_message_text("هنوز فایلی دریافت نکردم.", reply_markup=back_keyboard())
@@ -384,12 +426,63 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         link = f"https://t.me/{STORAGE_BOT_USERNAME}?start=f_{token}"
         context.user_data.pop("share_items", None)
+        context.user_data.pop("share_mode", None)
         context.user_data.pop("mode", None)
         await q.edit_message_text(
-            f"✅ <b>لینک فایل‌هات آماده شد!</b>\n\n<code>{link}</code>\n\n"
-            "هرکس لینک رو باز کنه و Start بزنه، فایل‌ها براش ارسال می‌شن.",
-            reply_markup=back_keyboard(), parse_mode=ParseMode.HTML
+            f"✅ <b>لینک فایل‌هات آماده شد!</b>\n\n📦 تعداد فایل‌ها: <b>{len(items)}</b>\n🔗 <code>{link}</code>\n\n"
+            "هرکس لینک رو باز کنه و Start بزنه، فایل‌ها از ربات دوم براش ارسال می‌شن.",
+            reply_markup=share_keyboard(uid), parse_mode=ParseMode.HTML
         )
+    elif data == "share_cancel":
+        context.user_data.pop("share_items", None)
+        context.user_data.pop("share_mode", None)
+        context.user_data.pop("mode", None)
+        await q.edit_message_text("عملیات ساخت لینک لغو شد.", reply_markup=share_keyboard(uid))
+    elif data == "share_list":
+        if not is_admin(uid):
+            await q.answer("این بخش فقط برای ادمین‌هاست.", show_alert=True)
+            return
+        with db() as con:
+            rows = con.execute(
+                "SELECT b.token,b.active,COUNT(i.id) AS file_count FROM bundles b "
+                "LEFT JOIN bundle_items i ON i.token=b.token GROUP BY b.token ORDER BY b.created_at DESC LIMIT 50"
+            ).fetchall()
+        if not rows:
+            await q.edit_message_text("هنوز لینکی ساخته نشده.", reply_markup=share_keyboard(uid))
+        else:
+            await q.edit_message_text("🔗 <b>لینک‌های ساخته‌شده</b>\nبرای مشاهده یا غیرفعال‌کردن، یک لینک رو انتخاب کن:",
+                                      reply_markup=share_links_keyboard(rows), parse_mode=ParseMode.HTML)
+    elif data.startswith("share_view:"):
+        if not is_admin(uid):
+            await q.answer("دسترسی ندارید.", show_alert=True)
+            return
+        token = data.split(":", 1)[1]
+        with db() as con:
+            row = con.execute(
+                "SELECT b.active,COUNT(i.id) AS file_count FROM bundles b "
+                "LEFT JOIN bundle_items i ON i.token=b.token WHERE b.token=? GROUP BY b.token", (token,)
+            ).fetchone()
+        if not row:
+            await q.edit_message_text("این لینک پیدا نشد.", reply_markup=share_keyboard(uid))
+            return
+        link = f"https://t.me/{STORAGE_BOT_USERNAME}?start=f_{token}"
+        status = "فعال 🟢" if row["active"] else "غیرفعال ⚫"
+        buttons = []
+        if row["active"]:
+            buttons.append([InlineKeyboardButton("🗑 غیرفعال‌کردن لینک", callback_data=f"share_disable:{token}")])
+        buttons.append([InlineKeyboardButton("⬅️ فهرست لینک‌ها", callback_data="share_list")])
+        await q.edit_message_text(
+            f"📦 <b>جزئیات لینک</b>\nکد: <code>{token}</code>\nتعداد فایل: {row['file_count']}\nوضعیت: {status}\n\n<code>{link}</code>",
+            reply_markup=InlineKeyboardMarkup(buttons), parse_mode=ParseMode.HTML
+        )
+    elif data.startswith("share_disable:"):
+        if not is_admin(uid):
+            await q.answer("دسترسی ندارید.", show_alert=True)
+            return
+        token = data.split(":", 1)[1]
+        with db() as con:
+            con.execute("UPDATE bundles SET active=0 WHERE token=?", (token,))
+        await q.edit_message_text("✅ لینک غیرفعال شد و دیگر فایل ارسال نمی‌کند.", reply_markup=share_keyboard(uid))
     elif data == "rates":
         await q.edit_message_text("⏳ دارم قیمت‌های به‌روز رو از TGJU دریافت می‌کنم...")
         await show_rates(q.message.chat_id, context)
@@ -487,11 +580,23 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data.setdefault("share_items", []).append(item)
         count = len(context.user_data["share_items"])
-        kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("➕ آره، یکی دیگه هم هست", callback_data="share_yes"),
-            InlineKeyboardButton("✅ نه، لینک رو بساز", callback_data="share_no")
-        ]])
-        await msg.reply_text(f"✅ فایل شماره {count} دریافت شد.\nچیز دیگه‌ای هم می‌خوای بفرستی؟", reply_markup=kb)
+        if context.user_data.get("share_mode") == "bulk":
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ پایان دریافت فایل‌ها و ساخت لینک", callback_data="share_finish")],
+                [InlineKeyboardButton("❌ انصراف", callback_data="share_cancel")],
+            ])
+            await msg.reply_text(
+                f"✅ دریافت شد. تعداد فایل‌های این مجموعه: {count}\nمی‌تونی فایل‌های بعدی رو هم بفرستی؛ بعد از اتمام، دکمه پایان رو بزن.",
+                reply_markup=kb
+            )
+        else:
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("➕ آره، یکی دیگه هم هست", callback_data="share_yes"),
+                InlineKeyboardButton("✅ نه، لینک رو بساز", callback_data="share_no")
+            ],[
+                InlineKeyboardButton("❌ انصراف", callback_data="share_cancel")
+            ]])
+            await msg.reply_text(f"✅ فایل شماره {count} دریافت شد.\nچیز دیگه‌ای هم می‌خوای بفرستی؟", reply_markup=kb)
         return
 
     if mode == "encrypt_wait":
