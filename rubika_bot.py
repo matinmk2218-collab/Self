@@ -222,6 +222,9 @@ def process_update(update, storage=False):
     start_id = (aux.get("start_id") or "").strip()
     button_id = (aux.get("button_id") or "").strip()
     if storage:
+        if text in ("/id", "شناسه"):
+            send(STORE_TOKEN, chat_id, f"شناسه کاربری روبیکا: {uid}\\nشناسه چت خصوصی: {chat_id}")
+            return
         payload = start_id
         if not payload and text.startswith("/start"):
             parts = text.split(maxsplit=1)
@@ -436,10 +439,6 @@ async def run():
         return
     if not MAIN_TOKEN or not STORE_TOKEN:
         raise RuntimeError("برای فعال‌سازی روبیکا، هر دو RUBIKA_BOT_TOKEN و RUBIKA_STORAGE_TOKEN را وارد کن.")
-    if not ROOT_ADMINS:
-        raise RuntimeError("RUBIKA_ADMIN_IDS is required when Rubika bots are enabled.")
-    if not STORE_CHAT_ID:
-        raise RuntimeError("RUBIKA_STORAGE_CHAT_ID is required (Rubika admin chat/user GUID).")
     init_schema()
     main_info = await asyncio.to_thread(api, MAIN_TOKEN, "getMe")
     storage_info = await asyncio.to_thread(api, STORE_TOKEN, "getMe")
