@@ -22,6 +22,7 @@ from telegram.ext import (
     ChatMemberHandler, ContextTypes, filters
 )
 import moderation
+import rubika_bot
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -971,7 +972,8 @@ async def run_applications():
     app.create_task(group_schedule_loop(app))
     await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
     await STORAGE_APP.updater.start_polling(allowed_updates=Update.ALL_TYPES)
-    log.info("Both bots are running...")
+    rubika_task = asyncio.create_task(rubika_bot.run(), name="rubika-bots")
+    log.info("Telegram bots are running; Rubika integration task started.")
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -982,6 +984,11 @@ async def run_applications():
     try:
         await stop_event.wait()
     finally:
+        rubika_task.cancel()
+        try:
+            await rubika_task
+        except asyncio.CancelledError:
+            pass
         await app.updater.stop()
         await STORAGE_APP.updater.stop()
         await app.stop()
