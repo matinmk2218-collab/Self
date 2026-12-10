@@ -84,6 +84,7 @@ def home(chat_id, uid):
     if is_admin(uid):
         rows.append([("rb_share", "📁 ساخت لینک فایل")])
         rows.append([("rb_admins", "👥 مدیریت ادمین‌ها")])
+        rows.append([("rb_links", "🔗 لینک‌های ساخته‌شده")])
     rows.extend([[("rb_rates", "💱 نرخ ارز")], [("rb_encrypt", "🔐 رمزی کردن پیام")]])
     send(MAIN_TOKEN, chat_id, "✨ به ربات Self خوش اومدی\nیکی از خدمات زیر رو انتخاب کن:", rows)
 
@@ -312,6 +313,27 @@ def process_update(update, storage=False):
              "\n\nبرای افزودن: /addadmin شناسه\nبرای حذف: /removeadmin شناسه")
         return
 
+    if button_id == "rb_links":
+        if not is_admin(uid):
+            send(MAIN_TOKEN, chat_id, "⛔ دسترسی ندارید.")
+            return
+        with db() as con:
+            links = con.execute("SELECT b.token,b.active,COUNT(i.id) AS n FROM rubika_bundles b LEFT JOIN rubika_bundle_items i ON i.token=b.token GROUP BY b.token ORDER BY b.created_at DESC LIMIT 25").fetchall()
+        rows = [[("rb_disable_" + r["token"], ("🟢 " if r["active"] else "⚫ ") + r["token"] + " · " + str(r["n"]) + " فایل")] for r in links if r["active"]]
+        send(MAIN_TOKEN, chat_id, "برای غیرفعال‌کردن لینک روی آن بزن:" if rows else "لینک فعالی وجود ندارد.", rows or [[("rb_home", "بازگشت")]])
+        return
+    if button_id.startswith("rb_disable_"):
+        if not is_admin(uid):
+            send(MAIN_TOKEN, chat_id, "⛔ دسترسی ندارید.")
+            return
+        token = button_id[len("rb_disable_"):]
+        with db() as con:
+            con.execute("UPDATE rubika_bundles SET active=0 WHERE token=?", (token,))
+        send(MAIN_TOKEN, chat_id, "✅ لینک غیرفعال شد.")
+        return
+    if button_id == "rb_home":
+        home(chat_id, uid)
+        return
     state = states.get(uid)
     attached = msg.get("file") or (msg.get("sticker") or {}).get("file")
     if state and state.get("mode") in ("single", "bulk") and attached:
@@ -329,7 +351,7 @@ def process_update(update, storage=False):
             with db() as con:
                 con.execute("INSERT INTO rubika_bundle_items(token,file_id,file_name,caption) VALUES(?,?,?,?)",
                             (state["token"], stored_id, file_name, text))
-            count = con.execute("SELECT COUNT(*) FROM rubika_bundle_items WHERE token=?", (state["token"],)).fetchone()[0]
+                count = con.execute("SELECT COUNT(*) FROM rubika_bundle_items WHERE token=?", (state["token"],)).fetchone()[0]
             if state["mode"] == "bulk":
                 send(MAIN_TOKEN, chat_id, f"✅ فایل دریافت شد. تعداد: {count}", [
                     [("rb_finish", "✅ پایان و ساخت لینک")], [("rb_cancel", "❌ لغو")]
